@@ -186,6 +186,7 @@
     if (e.persisted) { diag.cur.end = null; log('página reaberta do cache de navegação'); }
   });
   log('início #' + diag.starts + ' · ' + navigator.userAgent);
+  log('tela ' + screen.width + 'x' + screen.height + ' @' + (window.devicePixelRatio || 1) + 'x · versão ' + (CFG.cacheVersion || '?'));
   showPrevSession();
 
   /* ---------- estado ---------- */
@@ -244,9 +245,9 @@
   var EASE_OUT = 'cubic-bezier(.1,.5,.5,1)';
 
   /* ---------- imagens ---------- */
-  /** Fotos do Worker vêm com CORS ("anonymous") para poderem ser copiadas para a reserva offline. */
+  /** Com a reserva ligada, as fotos vêm do Worker com CORS ("anonymous") para poderem ser copiadas. */
   function setSrc(img, url) {
-    if (url.indexOf('data:') !== 0) img.crossOrigin = 'anonymous';
+    if (OFF_ENABLED && url.indexOf('data:') !== 0) img.crossOrigin = 'anonymous';
     img.src = url;
   }
 
@@ -265,8 +266,15 @@
    * Guarda até OFF_MAX fotos exibidas, reduzidas para OFF_SIZE px, para o
    * slideshow continuar se a internet cair. A lista de ids fica no localStorage.
    * Para poupar memória: salva só depois da transição, e com a reserva cheia
-   * troca só 1 foto a cada OFF_EVERY exibidas. ?offline=0 desliga o salvamento. */
-  var OFF_ENABLED = !/[?&]offline=0(&|$)/.test(window.location.search);
+   * troca só 1 foto a cada OFF_EVERY exibidas.
+   * DESLIGADA POR PADRÃO: no iPad com iOS 9 o Safari fechava a cada ~2 min
+   * desde que ela entrou. ?offline=1 liga e ?offline=0 desliga; a escolha fica
+   * guardada neste navegador. Desligada, as fotos voltam a vir direto do iCloud
+   * (redirecionamento do Worker, sem CORS), como antes da reserva existir.
+   * As fotos já guardadas continuam sendo usadas se a internet cair. */
+  var offParam = (window.location.search.match(/[?&]offline=([01])(&|$)/) || [])[1];
+  if (offParam) lsSet('slideshow.offline', offParam);
+  var OFF_ENABLED = lsGet('slideshow.offline') === '1';
   var OFF_MAX = 40;
   var OFF_SIZE = 800;
   var OFF_EVERY = 10;
@@ -717,7 +725,7 @@
     var base = workerBase();
     list = list.filter(function (p) { return p && p.id && p.c; });
     list.forEach(function (p) {
-      p.url = base + 'photo?id=' + encodeURIComponent(p.id) + '&c=' + encodeURIComponent(p.c) + '&raw=1';
+      p.url = base + 'photo?id=' + encodeURIComponent(p.id) + '&c=' + encodeURIComponent(p.c) + (OFF_ENABLED ? '&raw=1' : '');
     });
     if (!list.length) return;
     var oldIds = {};
@@ -937,7 +945,7 @@
     } catch (e) { /* ignora */ }
 
     log('reserva offline: ' + offIds.length + ' fotos guardadas, salvamento ' +
-      (OFF_ENABLED ? 'ligado (' + OFF_SIZE + ' px)' : 'DESLIGADO (?offline=0)'));
+      (OFF_ENABLED ? 'ligado (' + OFF_SIZE + ' px, fotos com CORS)' : 'DESLIGADO (padrão; ?offline=1 liga)'));
     refreshList().then(function () { schedule(photos.length ? 300 : 5000); });
     setInterval(refreshList, Math.max(1, S.refreshMinutes) * 60000);
     updateDim();

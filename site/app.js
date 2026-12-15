@@ -1,4 +1,4 @@
-/* Slideshow iCloud — compatível com Safari 12 (ES2017, sem ?. e ??). */
+/* Slideshow iCloud — compatível com Safari 9 / iOS 9 (só ES5: sem fetch, sem => nem let). */
 (function () {
   'use strict';
 
@@ -73,11 +73,67 @@
 
   function setStatus(t) { statusEl.textContent = t || ''; }
 
-  /* diagnóstico na tela: abra a página com ?debug=1 */
+  /* ---------- diagnóstico persistente ----------
+   * Cada abertura da página é uma "sessão". O localStorage guarda quantas vezes
+   * a página iniciou, quando cada sessão começou, até quando esteve no ar, como
+   * terminou e as últimas linhas do log. Se o iOS encerrar a página (ex.: falta
+   * de memória), a sessão fica sem motivo de fim, e o ?debug=1 da abertura
+   * seguinte mostra isso. */
+  var DIAG_KEY = 'slideshow.diag';
+  var DIAG_LINES = 30;
+  var t0 = Date.now();
+  var diag = (function () {
+    var d = null;
+    try { d = JSON.parse(lsGet(DIAG_KEY) || 'null'); } catch (e) { d = null; }
+    if (!d || typeof d !== 'object') d = {};
+    d.starts = (d.starts || 0) + 1;
+    if (!(d.hist instanceof Array)) d.hist = [];
+    if (d.cur) {
+      d.prev = d.cur;
+      d.prev.log = d.prev.log || [];
+      d.hist.unshift({ n: d.cur.n, start: d.cur.start, dur: d.cur.alive - d.cur.start, shown: d.cur.shown, end: d.cur.end || null });
+      if (d.hist.length > 12) d.hist.length = 12;
+    }
+    d.cur = { n: d.starts, start: t0, alive: t0, shown: 0, saved: 0, end: null, log: [] };
+    return d;
+  })();
+
+  function diagSave() { lsSet(DIAG_KEY, JSON.stringify(diag)); }
+
+  /** Marca o motivo do fim desta sessão (antes de um reload feito pelo código). */
+  function diagEnd(reason) {
+    diag.cur.end = reason;
+    diag.cur.alive = Date.now();
+    diagSave();
+  }
+
+  // tempo no ar: atualizado a cada 10 s
+  setInterval(function () { diag.cur.alive = Date.now(); diagSave(); }, 10000);
+
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function clock(ts) {
+    var d = new Date(ts);
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+  }
+  function fmtDur(ms) {
+    var s = Math.max(0, Math.round(ms / 1000));
+    if (s < 60) return s + 's';
+    var m = Math.floor(s / 60);
+    if (m < 60) return m + 'min ' + pad2(s % 60) + 's';
+    return Math.floor(m / 60) + 'h ' + pad2(m % 60) + 'min';
+  }
+
+  /* log: sempre guardado no diagnóstico; na tela só com ?debug=1 */
   var DEBUG = /[?&]debug=1/.test(window.location.search);
   var logEl = null;
-  var t0 = Date.now();
   function log(msg) {
+    var now = Date.now();
+    var line = clock(now) + ' +' + Math.round((now - t0) / 1000) + 's  ' + String(msg).slice(0, 200);
+    var L = diag.cur.log;
+    L.push(line);
+    if (L.length > DIAG_LINES) L.splice(0, L.length - DIAG_LINES);
+    diag.cur.alive = now;
+    diagSave();
     if (!DEBUG) return;
     if (!logEl) {
       logEl = document.createElement('pre');
@@ -86,11 +142,51 @@
         'white-space:pre-wrap;pointer-events:none';
       document.body.appendChild(logEl);
     }
-    var line = ((Date.now() - t0) / 1000).toFixed(1) + 's  ' + msg;
     logEl.textContent = (line + '\n' + logEl.textContent).slice(0, 4000);
   }
+
+  /** No ?debug=1: resumo da sessão anterior no rodapé da tela. */
+  function showPrevSession() {
+    if (!DEBUG) return;
+    var p = diag.prev;
+    var out = ['Inícios registrados: ' + diag.starts];
+    if (!p) {
+      out.push('Nenhuma sessão anterior registrada.');
+    } else {
+      out.push('Sessão anterior (#' + p.n + '): ' + clock(p.start) + ' → ' + clock(p.alive) +
+        ', ficou no ar ' + fmtDur(p.alive - p.start) + ', ' + (p.shown || 0) + ' fotos exibidas, ' +
+        (p.saved || 0) + ' salvas na reserva');
+      out.push('Como terminou: ' + (p.end ||
+        'SEM AVISO (o iOS fechou a página: provável falta de memória ou travamento do Safari)'));
+      out.push('Últimas linhas do log dela:');
+      out = out.concat(p.log.slice(-12));
+    }
+    if (diag.hist.length > 1) {
+      out.push('Sessões recentes:');
+      for (var i = 0; i < diag.hist.length; i++) {
+        var h = diag.hist[i];
+        out.push('  #' + h.n + ' ' + clock(h.start) + '  ' + fmtDur(h.dur) + '  ' + (h.shown || 0) + ' fotos  ' +
+          (h.end ? 'fim: ' + h.end : 'fim SEM AVISO'));
+      }
+    }
+    var el = document.createElement('pre');
+    el.style.cssText = 'position:fixed;left:0;bottom:0;right:0;max-height:50%;overflow:hidden;margin:0;' +
+      'padding:8px;background:rgba(40,0,0,.8);color:#fc8;font:12px Menlo,monospace;z-index:99;' +
+      'white-space:pre-wrap;pointer-events:none';
+    el.textContent = out.join('\n');
+    document.body.appendChild(el);
+  }
+
   window.onerror = function (m, src, line) { log('ERRO JS: ' + m + ' (' + line + ')'); };
-  log('início · ' + navigator.userAgent);
+  window.addEventListener('pagehide', function () {
+    if (!diag.cur.end) diagEnd('página fechada ou recarregada fora do código (pagehide)');
+  });
+  window.addEventListener('pageshow', function (e) {
+    // voltou do cache de navegação: a sessão continua
+    if (e.persisted) { diag.cur.end = null; log('página reaberta do cache de navegação'); }
+  });
+  log('início #' + diag.starts + ' · ' + navigator.userAgent);
+  showPrevSession();
 
   /* ---------- estado ---------- */
   var photos = [];          // lista atual {id,url,w,h,date}
@@ -166,9 +262,16 @@
   }
 
   /* ---------- reserva offline (IndexedDB) ----------
-   * Guarda as últimas OFF_MAX fotos exibidas, reduzidas para 1024 px, para o
-   * slideshow continuar se a internet cair. A lista de ids fica no localStorage. */
+   * Guarda até OFF_MAX fotos exibidas, reduzidas para OFF_SIZE px, para o
+   * slideshow continuar se a internet cair. A lista de ids fica no localStorage.
+   * Para poupar memória: salva só depois da transição, e com a reserva cheia
+   * troca só 1 foto a cada OFF_EVERY exibidas. ?offline=0 desliga o salvamento. */
+  var OFF_ENABLED = !/[?&]offline=0(&|$)/.test(window.location.search);
   var OFF_MAX = 40;
+  var OFF_SIZE = 800;
+  var OFF_EVERY = 10;
+  var offSkip = 0;
+  var offFails = 0;
   var offIds = [];
   try { offIds = JSON.parse(lsGet('slideshow.offlineIds') || '[]'); } catch (e) { offIds = []; }
   var offDb = null;
@@ -202,20 +305,27 @@
   }
 
   function offlineSave(photo, img) {
-    if (offDbFailed || offIds.indexOf(photo.id) !== -1) return;
+    if (!OFF_ENABLED || offDbFailed || offFails >= 3) return;
+    if (offIds.indexOf(photo.id) !== -1) return;
+    if (offIds.length >= OFF_MAX && ++offSkip < OFF_EVERY) return; // cheia: troca de vez em quando
+    if (!img || !img.complete || !(img.naturalWidth > 1)) return;
+    offSkip = 0;
     var data;
+    var c = null;
     try {
       var iw = img.naturalWidth, ih = img.naturalHeight;
-      var s = Math.min(1, 1024 / Math.max(iw, ih));
-      var c = document.createElement('canvas');
+      var s = Math.min(1, OFF_SIZE / Math.max(iw, ih));
+      c = document.createElement('canvas');
       c.width = Math.round(iw * s);
       c.height = Math.round(ih * s);
       c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
       data = c.toDataURL('image/jpeg', 0.75);
-      c.width = c.height = 0;
     } catch (e) {
+      offFails++;
       log('reserva: não deu para copiar a foto (' + (e && e.message) + ')');
       return;
+    } finally {
+      if (c) { c.width = 0; c.height = 0; } // libera a memória do canvas na hora
     }
     var drop = [];
     while (offIds.length >= OFF_MAX) drop.push(offIds.shift());
@@ -225,7 +335,8 @@
     }).then(function () {
       offIds.push(photo.id);
       offSaveIds();
-      log('reserva: ' + offIds.length + ' fotos');
+      diag.cur.saved++;
+      log('reserva: salva (' + Math.round(data.length / 1024) + ' KB), ' + offIds.length + ' fotos');
     }, function (e) {
       // provavelmente sem espaço: devolve a lista e reduz o limite
       offIds = drop.concat(offIds);
@@ -565,10 +676,11 @@
   function show(photo, loaderImg) {
     var old = currentSlide;
     var n = makeSlide(photo.url, loaderImg);
-    if (!photo.offline) offlineSave(photo, loaderImg);
     stage.appendChild(n);
     releaseImg(loaderImg); // a <img> do slide já usa a versão em cache
     var effect = old ? chooseEffect() : 'fade';
+    diag.cur.shown++;
+    log('mostrando ' + (photo.offline ? 'foto da reserva' : 'foto') + ' · efeito ' + effect);
     var ms = Math.max(300, S.duration * 1000);
     if (effect === 'blinds' || effect === 'mosaic') ms = ms * 1.4;
     currentSlide = n;
@@ -579,6 +691,11 @@
       css(n, { transition: 'none', opacity: 1, clipPath: 'none', zIndex: '' });
       if (effect !== 'kenburns') css(n, { transform: 'translate3d(0,0,0)' });
       destroySlide(old);
+      // copia para a reserva só com a transição terminada, a partir da <img> já exibida
+      if (!photo.offline && OFF_ENABLED) {
+        var shown = n.getElementsByTagName('img')[0];
+        setTimeout(function () { if (currentSlide === n) offlineSave(photo, shown); }, 1500);
+      }
     });
   }
 
@@ -685,12 +802,15 @@
     if (!(S.reloadHours > 0)) return;
     reloadTimer = setTimeout(function tryReload() {
       if (navigator.onLine === false) { reloadTimer = setTimeout(tryReload, 5 * 60000); return; }
+      log('recarregando: recarga automática a cada ' + S.reloadHours + ' h');
+      diagEnd('reload do código: recarga automática a cada ' + S.reloadHours + ' h');
       window.location.reload();
     }, S.reloadHours * 3600000);
   }
 
   document.addEventListener('visibilitychange', function () {
     paused = document.hidden;
+    log(paused ? 'página oculta (pausado)' : 'página visível de novo');
     if (!paused) { refreshList(); schedule(1500); }
   });
 
@@ -784,10 +904,20 @@
     var ac = window.applicationCache;
     if (ac && ac.addEventListener) {
       ac.addEventListener('updateready', function () {
-        log('versão nova da página baixada, recarregando');
         try { ac.swapCache(); } catch (e) { /* ignora */ }
+        // proteção contra laço: se a sessão anterior também terminou por isso
+        // há menos de 10 min, não recarrega de novo (a versão nova vale na próxima abertura)
+        var p = diag.prev;
+        if (p && p.end && p.end.indexOf('AppCache') !== -1 && Date.now() - p.alive < 10 * 60000) {
+          log('versão nova da página baixada de novo; sem recarregar (evita laço)');
+          return;
+        }
+        log('versão nova da página baixada (AppCache), recarregando');
+        diagEnd('reload do código: versão nova da página (AppCache updateready)');
         window.location.reload();
       });
+      ac.addEventListener('obsolete', function () { log('AppCache: manifesto sumiu (obsolete)'); });
+      ac.addEventListener('error', function () { log('AppCache: erro ao verificar versão (sem internet?)'); });
     }
     if (!CFG.workerUrl || CFG.workerUrl.indexOf('SEU-SUBDOMINIO') !== -1) {
       setStatus('Configure workerUrl em config.js');
@@ -799,6 +929,8 @@
       if (cached.length) applyList(cached);
     } catch (e) { /* ignora */ }
 
+    log('reserva offline: ' + offIds.length + ' fotos guardadas, salvamento ' +
+      (OFF_ENABLED ? 'ligado (' + OFF_SIZE + ' px)' : 'DESLIGADO (?offline=0)'));
     refreshList().then(function () { schedule(photos.length ? 300 : 5000); });
     setInterval(refreshList, Math.max(1, S.refreshMinutes) * 60000);
     updateDim();

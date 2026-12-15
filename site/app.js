@@ -403,12 +403,6 @@
     return c;
   }
 
-  function cloneCanvas(src) {
-    var c = document.createElement('canvas');
-    c.width = src.width; c.height = src.height;
-    try { c.getContext('2d').drawImage(src, 0, 0); } catch (e) { /* ignora */ }
-    return c;
-  }
 
   function makeSlide(url, loaded) {
     var d = document.createElement('div');
@@ -430,9 +424,20 @@
     if (el.parentNode) el.parentNode.removeChild(el);
   }
 
-  /* camada com recortes (persianas/mosaico) da nova imagem */
-  function makeTiles(url, cols, rows, bg) {
+  /**
+   * Camada com recortes (persianas/mosaico) da nova imagem.
+   * Cada recorte é um canvas do tamanho dele, desenhado uma vez a partir da foto
+   * já carregada (src) e do fundo desfocado (bg). Antes eram uma <img> da foto
+   * inteira e uma camada de fundo do tamanho da tela POR recorte: no iPad isso
+   * somava centenas de MB e o iOS fechava o Safari (10 recortes nas persianas,
+   * 24 no mosaico). Agora todos os recortes juntos ocupam uma tela.
+   */
+  function makeTiles(src, cols, rows, bg) {
     var W = stage.clientWidth, H = stage.clientHeight;
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    var iw = src.naturalWidth || src.width, ih = src.naturalHeight || src.height;
+    var s = Math.min(W / iw, H / ih); // object-fit: contain
+    var dw = iw * s, dh = ih * s, dx = (W - dw) / 2, dy = (H - dh) / 2;
     var layer = document.createElement('div');
     layer.className = 'fx-layer';
     var tiles = [];
@@ -442,16 +447,18 @@
         var t = document.createElement('div');
         t.className = 'tile';
         css(t, { left: (c * tw) + 'px', top: (r * th) + 'px', width: tw + 'px', height: th + 'px' });
-        if (bg && bg.width) {
-          var bc = cloneCanvas(bg);
-          bc.className = 'tile-bg';
-          css(bc, { left: (-c * tw) + 'px', top: (-r * th) + 'px', width: W + 'px', height: H + 'px' });
-          t.appendChild(bc);
-        }
-        var img = document.createElement('img');
-        setSrc(img, url);
-        css(img, { left: (-c * tw) + 'px', top: (-r * th) + 'px', width: W + 'px', height: H + 'px' });
-        t.appendChild(img);
+        var cv = document.createElement('canvas');
+        cv.width = Math.ceil(tw * dpr);
+        cv.height = Math.ceil(th * dpr);
+        try {
+          var ctx = cv.getContext('2d');
+          ctx.scale(dpr, dpr);
+          ctx.translate(-c * tw, -r * th);
+          // fundo desfocado com a mesma escala 1.1 do .bg da slide
+          if (bg && bg.width) ctx.drawImage(bg, -0.05 * W, -0.05 * H, 1.1 * W, 1.1 * H);
+          ctx.drawImage(src, dx, dy, dw, dh);
+        } catch (e) { /* recorte fica vazio */ }
+        t.appendChild(cv);
         layer.appendChild(t);
         tiles.push(t);
       }
@@ -460,7 +467,7 @@
   }
 
   /* ---------- transições ---------- */
-  // Cada efeito recebe (velho, novo, ms, url) com o novo já no palco por cima.
+  // Cada efeito recebe (velho, novo, ms, img carregada) com o novo já no palco por cima.
   var FX = {
     'fade': function (o, n, d) {
       return tween(n, { opacity: 0 }, { opacity: 1 }, d, 'ease-in-out');
@@ -510,11 +517,11 @@
       return tween(n, { clipPath: 'circle(0% at ' + x + '% ' + y + '%)' },
         { clipPath: 'circle(110% at ' + x + '% ' + y + '%)' }, d, EASE_IN);
     },
-    'blinds': function (o, n, d, url) {
+    'blinds': function (o, n, d, src) {
       var vertical = Math.random() < 0.5;
       var count = 10;
       var bg = n.querySelector('canvas.bg');
-      var t = vertical ? makeTiles(url, count, 1, bg) : makeTiles(url, 1, count, bg);
+      var t = vertical ? makeTiles(src, count, 1, bg) : makeTiles(src, 1, count, bg);
       n.style.opacity = 0;
       stage.appendChild(t.layer);
       var step = d * 0.5 / count;
@@ -529,9 +536,9 @@
         destroySlide(t.layer);
       });
     },
-    'mosaic': function (o, n, d, url) {
+    'mosaic': function (o, n, d, src) {
       var landscape = stage.clientWidth >= stage.clientHeight;
-      var t = makeTiles(url, landscape ? 6 : 4, landscape ? 4 : 6, n.querySelector('canvas.bg'));
+      var t = makeTiles(src, landscape ? 6 : 4, landscape ? 4 : 6, n.querySelector('canvas.bg'));
       n.style.opacity = 0;
       stage.appendChild(t.layer);
       var order = shuffle(t.tiles.map(function (x, i) { return i; }));
@@ -677,7 +684,6 @@
     var old = currentSlide;
     var n = makeSlide(photo.url, loaderImg);
     stage.appendChild(n);
-    releaseImg(loaderImg); // a <img> do slide já usa a versão em cache
     var effect = old ? chooseEffect() : 'fade';
     diag.cur.shown++;
     log('mostrando ' + (photo.offline ? 'foto da reserva' : 'foto') + ' · efeito ' + effect);
@@ -686,7 +692,8 @@
     currentSlide = n;
     currentId = photo.id;
     var run;
-    try { run = FX[effect](old, n, ms, photo.url); } catch (e) { run = FX.fade(old, n, ms); }
+    try { run = FX[effect](old, n, ms, loaderImg); } catch (e) { run = FX.fade(old, n, ms); }
+    releaseImg(loaderImg); // a <img> da slide já usa a versão em cache; os recortes já foram desenhados
     return Promise.resolve(run).then(function () {
       css(n, { transition: 'none', opacity: 1, clipPath: 'none', zIndex: '' });
       if (effect !== 'kenburns') css(n, { transform: 'translate3d(0,0,0)' });

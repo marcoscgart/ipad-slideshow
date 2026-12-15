@@ -123,9 +123,11 @@
     return Math.floor(m / 60) + 'h ' + pad2(m % 60) + 'min';
   }
 
-  /* log: sempre guardado no diagnóstico; na tela só com ?debug=1 */
-  var DEBUG = /[?&]debug=1/.test(window.location.search);
+  /* log: sempre guardado no diagnóstico; na tela com ?debug=1 ou com
+   * "Diagnóstico na tela" ligado nas configurações (fica gravado no aparelho) */
+  var DEBUG = /[?&]debug=1/.test(window.location.search) || lsGet('slideshow.debug') === '1';
   var logEl = null;
+  var prevEl = null;
   function log(msg) {
     var now = Date.now();
     var line = clock(now) + ' +' + Math.round((now - t0) / 1000) + 's  ' + String(msg).slice(0, 200);
@@ -145,9 +147,9 @@
     logEl.textContent = (line + '\n' + logEl.textContent).slice(0, 4000);
   }
 
-  /** No ?debug=1: resumo da sessão anterior no rodapé da tela. */
+  /** Com o diagnóstico ligado: resumo da sessão anterior no rodapé da tela. */
   function showPrevSession() {
-    if (!DEBUG) return;
+    if (!DEBUG || prevEl) return;
     var p = diag.prev;
     var out = ['Inícios registrados: ' + diag.starts];
     if (!p) {
@@ -169,12 +171,29 @@
           (h.end ? 'fim: ' + h.end : 'fim SEM AVISO'));
       }
     }
-    var el = document.createElement('pre');
-    el.style.cssText = 'position:fixed;left:0;bottom:0;right:0;max-height:50%;overflow:hidden;margin:0;' +
+    prevEl = document.createElement('pre');
+    prevEl.style.cssText = 'position:fixed;left:0;bottom:0;right:0;max-height:50%;overflow:hidden;margin:0;' +
       'padding:8px;background:rgba(40,0,0,.8);color:#fc8;font:12px Menlo,monospace;z-index:99;' +
       'white-space:pre-wrap;pointer-events:none';
-    el.textContent = out.join('\n');
-    document.body.appendChild(el);
+    prevEl.textContent = out.join('\n');
+    document.body.appendChild(prevEl);
+  }
+
+  /** Liga/desliga o diagnóstico na tela na hora, sem recarregar. */
+  function setDebug(on) {
+    if (on === DEBUG) return;
+    DEBUG = on;
+    if (on) {
+      showPrevSession();
+      // mostra o que já foi registrado nesta sessão
+      var L = diag.cur.log.slice().reverse();
+      log('diagnóstico na tela ligado');
+      if (logEl) logEl.textContent = (logEl.textContent + L.join('\n')).slice(0, 4000);
+    } else {
+      log('diagnóstico na tela desligado');
+      if (logEl) { logEl.parentNode.removeChild(logEl); logEl = null; }
+      if (prevEl) { prevEl.parentNode.removeChild(prevEl); prevEl = null; }
+    }
   }
 
   window.onerror = function (m, src, line) { log('ERRO JS: ' + m + ' (' + line + ')'); };
@@ -873,6 +892,7 @@
     form.fxSet.value = fxSetName(S.effects);
     form.dimStart.value = S.dimStart;
     form.dimEnd.value = S.dimEnd;
+    form.debug.value = DEBUG ? '1' : '0';
   }
 
   gearEl.addEventListener('click', function (e) {
@@ -900,6 +920,8 @@
     S.dimStart = form.dimStart.value || DEFAULTS.dimStart;
     S.dimEnd = form.dimEnd.value || DEFAULTS.dimEnd;
     lsSet('slideshow.settings', JSON.stringify(S));
+    lsSet('slideshow.debug', form.debug.value);
+    setDebug(form.debug.value === '1');
     if (orderChanged) {
       if (pending) { releaseImg(pending.img); pending = null; }
       rebuildQueue();

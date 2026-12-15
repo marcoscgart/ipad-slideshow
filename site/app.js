@@ -899,12 +899,20 @@
     e.stopPropagation();
     fillForm();
     panelEl.hidden = false;
+    showDebugBoxes(false);
     paused = true;
   });
   document.getElementById('btnCancel').addEventListener('click', closePanel);
 
+  /** Esconde os quadros de diagnóstico enquanto o painel está aberto. */
+  function showDebugBoxes(on) {
+    if (logEl) logEl.style.display = on ? '' : 'none';
+    if (prevEl) prevEl.style.display = on ? '' : 'none';
+  }
+
   function closePanel() {
     panelEl.hidden = true;
+    showDebugBoxes(true);
     gearEl.className = '';
     paused = false;
     schedule(1000);

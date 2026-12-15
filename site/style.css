@@ -73,7 +73,7 @@ html, body {
   position: fixed; left: 0; top: 0; right: 0; bottom: 0;
   background: rgba(0,0,0,.85); overflow-y: auto;
   -webkit-overflow-scrolling: touch;
-  z-index: 50;
+  z-index: 200; /* acima dos quadros de diagnóstico (z-index 99) */
 }
 #panel[hidden] { display: none; }
 #settings { max-width: 560px; margin: 24px auto; padding: 0 16px 40px; }
